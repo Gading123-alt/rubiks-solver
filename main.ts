@@ -305,6 +305,10 @@ let EPM; // epMove    [40320*10]
 let SPM; // slicePermMove [24*10]
 let TS; // twistSlicePrun [2187*495]
 let FS; // flipSlicePrun  [2048*495]
+let TF; // twistFlipPrun  [2187*2048]: the third phase-1 projection. The
+// phase-1 distance is at least the max of the three pairwise projections,
+// and the twist-flip one is the tightest on many states, so it prunes the
+// phase-1 tree hard — it is what makes the depth-13 enumeration affordable.
 let CS; // cpSlicePrun    [40320*24]
 let ES; // epSlicePrun    [40320*24]
 
@@ -389,6 +393,7 @@ export function initTables() {
   buildMoveTables();
   TS = bfsPrune(2187, 495, TM, SM, 18);
   FS = bfsPrune(2048, 495, FM, SM, 18);
+  TF = bfsPrune(2187, 2048, TM, FM, 18);
   CS = bfsPrune(40320, 24, CPM, SPM, 10);
   ES = bfsPrune(40320, 24, EPM, SPM, 10);
 }
@@ -420,8 +425,8 @@ export function getTables() {
 // function of the input cube and the budget constants below.
 const ABORT = Symbol('abort'); // global node budget exhausted
 const ATTEMPT_CUT = Symbol('attempt-cut'); // one phase-2 attempt over its cap
-const TOTAL_NODE_BUDGET = 200000000; // whole set (10 cubes); tune by measurement
-const ATTEMPT_NODES = 10000; // cap on a single phase-2 attempt: a phase-2
+const TOTAL_NODE_BUDGET = 300000000; // whole set (10 cubes); tune by measurement
+const ATTEMPT_NODES = 200000; // cap on a single phase-2 attempt: a phase-2
 // search that needs more than this is almost certainly a failing branch;
 // cut it and try the next phase-1 solution instead. (A successful attempt
 // has its heuristic close to the cap, so it finishes in far fewer nodes.)
@@ -506,7 +511,7 @@ function dfs1(tw, fl, sl, depth, maxDepth, prevFace) {
   ++nodes;
   ++p1nodes;
   if (nodes > nodeLimit) throw ABORT;
-  const h = Math.max(TS[tw * 495 + sl], FS[fl * 495 + sl]);
+  const h = Math.max(TS[tw * 495 + sl], FS[fl * 495 + sl], TF[tw * 2048 + fl]);
   if (depth + h > maxDepth) return;
   if (h === 0) {
     if (depth === maxDepth) tryPhase2(depth);
@@ -525,8 +530,17 @@ function dfs1(tw, fl, sl, depth, maxDepth, prevFace) {
 
 // One cube, one node budget: enumerate phase-1 solutions in order of
 // increasing depth and keep the shortest complete solution found. The
-// phase-1 depth is capped at 12 (the diameter of the distance to G1) and
-// at bestTotal - 1, since a longer phase 1 cannot beat the best total.
+// phase-1 depth is capped at 13 — 12 is the diameter of the distance to
+// G1, so a 13-move phase 1 is never needed to reach G1, but it can pay
+// off: a 13-move phase 1 with a 6-move phase 2 beats every 12+8. The
+// depth-13 tree is far too big to enumerate fully (about 14x the depth-12
+// tree), so each cube's share of the node budget caps it part-way: the
+// cheap depths 7..12 are covered completely first, then depth 13 runs
+// until the share runs out — any improving leaf found on the way is kept.
+// Also capped at bestTotal - 1, since a longer phase 1 cannot beat the
+// best total.
+//
+// The first call accepts anything up to 24 moves, then only shorter.
 export function solveCube(cube, cubeLimit) {
   startCube = cube;
   tw0 = encodeTwist(cube.co);
@@ -534,10 +548,10 @@ export function solveCube(cube, cubeLimit) {
   sl0 = encodeSlice(cube.ep);
   nodeLimit = cubeLimit;
   bestMoves = null;
-  bestTotal = 25; // first accept anything up to 24 moves, then only shorter
+  bestTotal = 25;
   try {
-    const h1 = Math.max(TS[tw0 * 495 + sl0], FS[fl0 * 495 + sl0]);
-    for (let L = h1; L <= Math.min(12, bestTotal - 1); L++) {
+    const h1 = Math.max(TS[tw0 * 495 + sl0], FS[fl0 * 495 + sl0], TF[tw0 * 2048 + fl0]);
+    for (let L = h1; L <= Math.min(13, bestTotal - 1); L++) {
       moves1.length = 0;
       dfs1(tw0, fl0, sl0, 0, L, -1);
     }
